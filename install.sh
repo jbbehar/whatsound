@@ -20,7 +20,111 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 say()  { printf '\033[1m%s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+info() { printf '    %s\n' "$*"; }
 die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
+
+# ---- Xcode Command Line Tools ---------------------------------------------
+# The only prerequisite. If it's missing we offer to trigger Apple's own
+# installer and wait for it, rather than making the user go away and come
+# back. Nothing here needs sudo.
+
+toolchain_ready() {
+  xcode-select -p >/dev/null 2>&1 || return 1
+  command -v swiftc >/dev/null 2>&1 || return 1
+  # Present but licence not yet accepted still fails to build, so prove it
+  # can actually compile before calling it ready.
+  local probe; probe="$(mktemp -d)"
+  printf 'print("ok")\n' > "$probe/p.swift"
+  if swiftc -o "$probe/p" "$probe/p.swift" >/dev/null 2>"$probe/err"; then
+    rm -rf "$probe"; return 0
+  fi
+  if grep -qi 'license' "$probe/err" 2>/dev/null; then
+    rm -rf "$probe"; return 2          # installed, but licence unaccepted
+  fi
+  rm -rf "$probe"; return 1
+}
+
+wait_for_toolchain() {
+  local waited=0 limit=2700 rc         # 45 minutes
+  printf '    waiting for the installer to finish'
+  while (( waited < limit )); do
+    rc=0; toolchain_ready || rc=$?
+    if (( rc == 0 )); then printf '\n'; return 0; fi
+    # Installed, but Apple's licence hasn't been accepted yet.
+    if (( rc == 2 )); then printf '\n'; return 2; fi
+    sleep 10; waited=$(( waited + 10 ))
+    if (( waited % 60 == 0 )); then printf '.'; fi
+  done
+  printf '\n'
+  return 1
+}
+
+ensure_toolchain() {
+  local rc=0 reply=""
+  toolchain_ready || rc=$?
+  case $rc in
+    0) ok "Xcode Command Line Tools found ($(swiftc --version 2>/dev/null | head -1 | sed 's/ (.*//'))"
+       return 0 ;;
+    2) warn "Command Line Tools are installed but the licence isn't accepted."
+       info "Run this once, then re-run this script:"
+       info "    sudo xcodebuild -license accept"
+       exit 1 ;;
+  esac
+
+  warn "Xcode Command Line Tools are not installed."
+  info "WhatSound compiles on your Mac, so it needs Apple's Swift compiler."
+  info "This is a free ~1 GB Apple package. You do NOT need full Xcode,"
+  info "and no Apple ID or developer account is required."
+  printf '\n'
+
+  if [[ ! -t 0 ]]; then
+    die "Not running interactively, so I can't prompt. Install them with:
+        xcode-select --install
+      then re-run this script."
+  fi
+
+  printf '  Install them now? [Y/n] '
+  read -r reply
+  case "$reply" in
+    [Nn]*) die "Nothing installed. Run 'xcode-select --install' when ready, then re-run this script." ;;
+  esac
+
+  local out
+  out="$(xcode-select --install 2>&1 || true)"
+
+  if grep -qi 'already installed' <<<"$out"; then
+    warn "macOS reports them as already installed, but the compiler isn't usable."
+    info "This usually means a partial install. Clear it and retry:"
+    info "    sudo rm -rf /Library/Developer/CommandLineTools"
+    info "    xcode-select --install"
+    exit 1
+  fi
+  if grep -qi 'not currently available' <<<"$out"; then
+    warn "Apple's Software Update Server refused the request."
+    info "This is the classic partial-install symptom. Clear it and retry:"
+    info "    sudo rm -rf /Library/Developer/CommandLineTools"
+    info "    xcode-select --install"
+    exit 1
+  fi
+
+  ok "Apple's installer dialog has opened"
+  info "Click Install and accept the licence. Typically 5-15 minutes."
+  info "Safe to Ctrl-C here and re-run this script once it's done."
+  printf '\n'
+
+  wait_for_toolchain
+  case $? in
+    0) ok "Xcode Command Line Tools installed ($(swiftc --version 2>/dev/null | head -1 | sed 's/ (.*//'))" ;;
+    2) warn "Installed, but the licence still needs accepting."
+       info "Run this once, then re-run this script:"
+       info "    sudo xcodebuild -license accept"
+       exit 1 ;;
+    *) die "Timed out waiting for the tools. If the dialog is still running,
+      let it finish and re-run this script. If you cancelled it, run
+      'xcode-select --install' to try again." ;;
+  esac
+}
 
 stop_running() {
   launchctl bootout "gui/$(id -u)/$AGENT_LABEL" 2>/dev/null || true
@@ -42,12 +146,7 @@ fi
 say "Installing $APP_NAME"
 
 # ---- prerequisites --------------------------------------------------------
-if ! command -v swiftc >/dev/null 2>&1; then
-  die "Swift compiler not found. Install Xcode Command Line Tools first:
-      xcode-select --install
-    then re-run this script."
-fi
-ok "Swift compiler found ($(swiftc --version 2>/dev/null | head -1 | sed 's/ (.*//'))"
+ensure_toolchain
 
 [[ -f "$HERE/main.swift"     ]] || die "main.swift not found next to this script"
 [[ -f "$HERE/makeicon.swift" ]] || die "makeicon.swift not found next to this script"

@@ -24,14 +24,19 @@ roughly the same register.
 
 ## Before you install: Xcode Command Line Tools
 
-**This is the only prerequisite, and it's the one thing that will stop the
-install if you skip it.** WhatSound compiles on your own Mac rather than
-shipping as a ready-made app (see [why](#why-it-builds-from-source) below),
-so it needs Apple's Swift compiler. That compiler ships in a free Apple
-package called the Xcode Command Line Tools.
+**This is the only prerequisite.** WhatSound compiles on your own Mac rather
+than shipping as a ready-made app (see [why](#why-it-builds-from-source)
+below), so it needs Apple's Swift compiler. That compiler ships in a free
+Apple package called the Xcode Command Line Tools.
 
 You do **not** need full Xcode — that's a 15 GB download. The Command Line
 Tools are about 1 GB.
+
+> **You can skip this whole section if you like.** `install.sh` checks for
+> the tools, and if they're missing it offers to install them for you,
+> triggers Apple's own installer, and waits for it to finish before carrying
+> on. Just run `./install.sh` and answer the prompt. The rest of this section
+> is for anyone who'd rather do it by hand or hits a snag.
 
 ### Check whether you already have them
 
@@ -85,8 +90,11 @@ You should see something like `Apple Swift version 6.x`. Now you're ready.
   sudo xcodebuild -license accept
   ```
 
-`install.sh` checks for the compiler before it does anything, and stops with
-these instructions if it's missing. It will never leave you half-installed.
+`install.sh` verifies the compiler can actually build something before it
+touches anything — not just that `swiftc` exists, since an unaccepted licence
+leaves a compiler that's present but non-functional. If anything's wrong it
+stops with the relevant fix above, and it will never leave you
+half-installed.
 
 ---
 
