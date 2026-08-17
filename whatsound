@@ -1,0 +1,97 @@
+#!/bin/zsh
+# whatsound — identify which app made that alert sound on macOS.
+#
+#   whatsound            last 10 minutes
+#   whatsound 2m         last 2 minutes  (you just heard it)
+#   whatsound 3h         last 3 hours
+#   whatsound 2m -v      also show non-notification audio activity
+#
+# macOS keeps ~30h of unified logs, so this works retrospectively.
+# No background daemon, nothing to leave running.
+
+set -u
+WINDOW="${1:-10m}"
+VERBOSE=0
+[[ "${2:-}" == "-v" ]] && VERBOSE=1
+
+# Friendly names for the bundle IDs seen on this machine. Anything not
+# listed falls through and prints its raw bundle ID.
+friendly() {
+  case "$1" in
+    com.microsoft.teams2)              echo "Microsoft Teams" ;;
+    com.hnc.Discord)                   echo "Discord" ;;
+    com.anthropic.claudefordesktop)    echo "Claude" ;;
+    org.whispersystems.signal-desktop) echo "Signal" ;;
+    com.apple.MobileSMS)               echo "Messages" ;;
+    com.apple.iCal)                    echo "Calendar" ;;
+    com.apple.mail)                    echo "Mail" ;;
+    com.apple.reminders)               echo "Reminders" ;;
+    com.apple.facetime)                echo "FaceTime" ;;
+    com.apple.Passbook)                echo "Wallet" ;;
+    com.apple.news)                    echo "News" ;;
+    com.apple.findmy)                  echo "Find My" ;;
+    inbox.getthread.com)               echo "Thread" ;;
+    com.microsoft.edgemac.app.*)       echo "Edge web app" ;;
+    com.apple.mdmclient.*)             echo "Device Management" ;;
+    com.apple.corespotlight)           echo "Spotlight" ;;
+    us.zoom.xos)                       echo "Zoom" ;;
+    com.spotify.client)                echo "Spotify" ;;
+    com.tinyspeck.slackmacgap)         echo "Slack" ;;
+    *)                                 echo "$1" ;;
+  esac
+}
+
+printf '\n  Sounds played in the last %s\n' "$WINDOW"
+printf '  %s\n\n' "$(printf '─%.0s' {1..64})"
+
+TMP=$(mktemp)
+trap 'rm -f "$TMP"' EXIT
+
+/usr/bin/log show --last "$WINDOW" \
+  --predicate 'process == "usernoted"' \
+  --style compact 2>/dev/null \
+  | grep 'Presenting' \
+  | grep '"sound"' > "$TMP"
+
+if [[ ! -s "$TMP" ]]; then
+  printf '  No notification sounds in this window.\n'
+else
+  # Collapse the duplicate "Presenting deferred" / "Presenting" pair that
+  # UNC emits for a single notification, keyed on the record uuid.
+  awk '
+    match($0, /uuid:"[^"]+"/)      { u = substr($0, RSTART+6, RLENGTH-7) }
+    match($0, /app:"[^"]+"/)       { a = substr($0, RSTART+5, RLENGTH-6) }
+    { t = $2 }
+    u != "" && !(u in seen) { seen[u]=1; print t "\t" a }
+  ' "$TMP" > "$TMP.u"
+
+  while IFS=$'\t' read -r ts app; do
+    printf '  %-14s  %s\n' "${ts%.*}" "$(friendly "$app")"
+  done < "$TMP.u"
+
+  printf '\n  %s\n' "$(printf '─%.0s' {1..64})"
+  printf '  Total by app:\n'
+  cut -f2 "$TMP.u" | while read -r a; do friendly "$a"; done \
+    | sort | uniq -c | sort -rn \
+    | awk '{c=$1; $1=""; sub(/^ /,""); printf "  %5d  %s\n", c, $0}'
+  rm -f "$TMP.u"
+fi
+
+if (( VERBOSE )); then
+  printf '\n  %s\n' "$(printf '─%.0s' {1..64})"
+  printf '  Other audio activity (non-notification sounds)\n\n'
+  /usr/bin/log show --last "$WINDOW" \
+    --predicate 'process == "coreaudiod"' \
+    --style compact 2>/dev/null \
+    | grep -E 'IO Stopped Context .* after [0-9]+ frames' \
+    | awk '{
+        for(i=1;i<=NF;i++) if($i=="after"){ f=$(i+1); break }
+        secs = f/48000
+        if (secs > 0.1 && secs < 8)
+          printf "  %-14s  short sound, %.1fs\n", substr($2,1,8), secs
+      }' | head -40
+  printf '\n  (Short bursts here that have no matching app above are usually\n'
+  printf '   in-app sounds: Teams call tones, Discord join/leave, UI clicks.)\n'
+fi
+
+printf '\n'
